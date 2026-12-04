@@ -50,18 +50,18 @@ PANEL = (18, 18, 22)
 
 
 MONTH_THEMES = {
-    1: ("❄️", "Winter"),
-    2: ("❤️", "Love"),
-    3: ("🌱", "Spring"),
-    4: ("🌷", "Bloom"),
-    5: ("🌸", "Flowers"),
-    6: ("☀️", "Summer"),
-    7: ("🏖️", "Beach"),
-    8: ("🌊", "Sunshine"),
-    9: ("🍂", "Autumn"),
-    10: ("🎃", "Halloween"),
-    11: ("🦃", "Gratitude"),
-    12: ("🎄", "Celebration"),
+    1: ("snow", "Winter"),
+    2: ("heart", "Love"),
+    3: ("sprout", "Spring"),
+    4: ("flower", "Bloom"),
+    5: ("flower", "Flowers"),
+    6: ("sun", "Summer"),
+    7: ("beach", "Beach"),
+    8: ("waves", "Sunshine"),
+    9: ("leaf", "Autumn"),
+    10: ("pumpkin", "Halloween"),
+    11: ("leaves", "Gratitude"),
+    12: ("gift", "Celebration"),
 }
 
 
@@ -161,8 +161,8 @@ class Renderer:
                     font(int(150 * self.s * k), True), (255, 255, 255))
 
         if item.get("emoji"):
-            text_center(d, (cx, cy + int(40 * self.s)), item["emoji"],
-                        font(int(120 * self.s), True), (255, 255, 255), shadow=True)
+            cy_picture = cy + int(40 * self.s)
+            self.draw_month_picture(d, cx, cy_picture, item["emoji"])
         if item.get("subtitle"):
             text_center(d, (cx, cy + int(130 * self.s)), item["subtitle"],
                         font(int(48 * self.s), False), ACCENT)
@@ -213,6 +213,54 @@ class Renderer:
         pos = item["pos"] + item.get("span", 0.0) * t
         return self.timeline(canvas, pos, has_photos)
 
+    def draw_month_picture(self, d, cx, cy, theme):
+        s = self.s
+        c = (255, 138, 76)
+        r = int(72 * s)
+
+        if theme == "snow":
+            d.ellipse((cx-r//2, cy-r//2, cx+r//2, cy+r//2), fill=(220, 244, 255), outline=(255,255,255), width=max(2,int(4*s)))
+            for dx, dy in ((0,-r), (0,r), (-r,0), (r,0), (-r//2,-r//2), (r//2,r//2), (-r//2,r//2), (r//2,-r//2)):
+                d.line((cx,cy,cx+dx,cy+dy), fill=(255,255,255), width=max(3,int(6*s)))
+        elif theme == "heart":
+            d.ellipse((cx-int(55*s),cy-int(45*s),cx-int(5*s),cy+int(5*s)), fill=c)
+            d.ellipse((cx+int(5*s),cy-int(45*s),cx+int(55*s),cy+int(5*s)), fill=c)
+            d.polygon(((cx-int(54*s),cy-int(15*s)),(cx,cy+r),(cx+int(54*s),cy-int(15*s))), fill=c)
+        elif theme in ("sprout", "leaves"):
+            d.rectangle((cx-int(8*s),cy-int(10*s),cx+int(8*s),cy+int(65*s)), fill=(70,170,100))
+            d.ellipse((cx-int(65*s),cy-int(55*s),cx-int(5*s),cy+int(5*s)), fill=(90,190,110))
+            d.ellipse((cx+int(5*s),cy-int(70*s),cx+int(65*s),cy-int(10*s)), fill=(120,210,130))
+        elif theme == "flower":
+            for angle in (0,72,144,216,288):
+                x = cx + int(r*0.58*np.cos(np.radians(angle)))
+                y = cy + int(r*0.58*np.sin(np.radians(angle)))
+                d.ellipse((x-int(28*s),y-int(28*s),x+int(28*s),y+int(28*s)), fill=(255,170,190))
+            d.ellipse((cx-int(22*s),cy-int(22*s),cx+int(22*s),cy+int(22*s)), fill=(255,210,70))
+        elif theme == "sun":
+            d.ellipse((cx-int(48*s),cy-int(48*s),cx+int(48*s),cy+int(48*s)), fill=(255,205,80))
+            for angle in range(0,360,45):
+                x1=cx+int(70*s*np.cos(np.radians(angle))); y1=cy+int(70*s*np.sin(np.radians(angle)))
+                x2=cx+int(95*s*np.cos(np.radians(angle))); y2=cy+int(95*s*np.sin(np.radians(angle)))
+                d.line((x1,y1,x2,y2), fill=(255,205,80), width=max(4,int(8*s)))
+        elif theme == "beach":
+            d.ellipse((cx-int(48*s),cy-int(60*s),cx+int(48*s),cy+int(36*s)), fill=(255,205,80))
+            d.arc((cx-int(80*s),cy-int(25*s),cx+int(80*s),cy+int(75*s)), 180,360,fill=(70,180,220),width=max(5,int(10*s)))
+            d.rectangle((cx-int(72*s),cy+int(55*s),cx+int(72*s),cy+int(75*s)), fill=(245,205,120))
+        elif theme == "waves":
+            for y in (cy-int(30*s), cy, cy+int(30*s)):
+                d.arc((cx-int(70*s),y-int(25*s),cx+int(5*s),y+int(25*s)), 270,90,fill=(100,190,245),width=max(5,int(10*s)))
+                d.arc((cx-int(5*s),y-int(25*s),cx+int(70*s),y+int(25*s)), 90,270,fill=(100,190,245),width=max(5,int(10*s)))
+        elif theme == "leaf":
+            d.ellipse((cx-int(55*s),cy-int(55*s),cx+int(55*s),cy+int(55*s)), fill=(210,115,55))
+            d.line((cx-int(55*s),cy+int(55*s),cx+int(55*s),cy-int(55*s)), fill=(120,70,40), width=max(3,int(6*s)))
+        elif theme == "pumpkin":
+            d.ellipse((cx-int(70*s),cy-int(45*s),cx+int(70*s),cy+int(55*s)), fill=(255,145,45), outline=(230,100,25), width=max(3,int(5*s)))
+            d.rectangle((cx-int(8*s),cy-int(70*s),cx+int(12*s),cy-int(40*s)), fill=(90,150,70))
+        elif theme == "gift":
+            d.rectangle((cx-int(65*s),cy-int(35*s),cx+int(65*s),cy+int(65*s)), fill=(220,70,90))
+            d.rectangle((cx-int(10*s),cy-int(35*s),cx+int(10*s),cy+int(65*s)), fill=(255,210,100))
+            d.rectangle((cx-int(75*s),cy-int(55*s),cx+int(75*s),cy-int(25*s)), fill=(240,90,110))
+
 
 # ----------------------------------------------------------------- main
 def build_items(by_month, year, args, total):
@@ -242,7 +290,7 @@ def build_items(by_month, year, args, total):
 def main():
     ap = argparse.ArgumentParser(description="Create a year-in-review video from dated photos.")
     ap.add_argument("inputs", nargs="+", help="image files and/or folders")
-    ap.add_argument("-o", "--output", default="year_review.mp4")
+    ap.add_argument("-o", "--output", default=None, help="output MP4 (default: outputs/year_review.mp4)")
     ap.add_argument("--year", type=int, default=2026, help="only use photos from this year")
     ap.add_argument("-r", "--recursive", action="store_true", help="search folders recursively")
     ap.add_argument("--width", type=int, default=1920)
@@ -254,6 +302,13 @@ def main():
     ap.add_argument("--max-per-month", type=int, default=0, help="0 = use all photos")
     ap.add_argument("--music", help="optional audio file (mp3/m4a/wav)")
     args = ap.parse_args()
+
+    if args.output is None:
+        output_dir = Path(__file__).resolve().parent / "outputs"
+        output_dir.mkdir(parents=True, exist_ok=True)
+        args.output = str(output_dir / "year_review.mp4")
+    else:
+        args.output = str(args.output)
 
     # 1) collect + date the images
     by_month, skipped = {}, []
