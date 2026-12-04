@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""
+Year-in-review video maker.
+
+Reads images whose file names contain a date, e.g.
+    20260101_174239.jpg          (camera / Samsung / Pixel style)
+    IMG-20260506-WA0011.jpg      (WhatsApp style)
+    PXL_20260312_101500123.jpg   (any name containing YYYYMMDD)
+groups them by month, and renders an MP4 where each month shows its photos
+while a 12-segment timeline at the bottom shows progress through the year.
+
+Install:   pip install pillow numpy imageio-ffmpeg
+           (optional, for iPhone .heic files: pip install pillow-heif)
+
+Usage:     python year_review_video.py /path/to/photos -o review_2026.mp4
+           python year_review_video.py /path/to/photos --year 2026 --photo-seconds 1.5 \
+                  --max-per-month 12 --music song.mp3
+"""
+import argparse
+import calendar
+import re
+import subprocess
+import sys
+from datetime import date
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+
+try:
+    import imageio_ffmpeg
+    FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
+except ImportError:
+    FFMPEG = "ffmpeg"  # fall back to ffmpeg on PATH
+
+try:  # optional HEIC support
+    import pillow_heif
+    pillow_heif.register_heif_opener()
+except ImportError:
+    pass
+
+IMG_EXT = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".heic", ".heif"}
+# YYYYMMDD with optional separators (- _ .) between parts; month/day validated by regex
+DATE_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])")
+
+ACCENT = (255, 138, 76)
+BAR_BG = (58, 58, 70)
+PANEL = (18, 18, 22)
+
+
+# ----------------------------------------------------------------- helpers
+def parse_date(name: str):
+    for m in DATE_RE.finditer(name):
+        try:
+            return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            continue
+    return None
+
+
+def collect_images(inputs, recursive):
+    files = []
+    for item in inputs:
+        p = Path(item)
+        if p.is_dir():
+            it = p.rglob("*") if recursive else p.glob("*")
+            files += [f for f in it if f.suffix.lower() in IMG_EXT]
+        elif p.is_file() and p.suffix.lower() in IMG_EXT:
+            files.append(p)
+    return files
+
+
+def pick_evenly(items, n):
+    if n <= 0 or len(items) <= n:
+        return items
+    idx = np.linspace(0, len(items) - 1, n).round().astype(int)
+    return [items[i] for i in sorted(set(idx))]
+
+
+@lru_cache(maxsize=32)
+def font(size, bold=False):
+    names = (["arialbd.ttf", "DejaVuSans-Bold.ttf", "Helvetica-Bold.ttf", "Arial Bold.ttf"]
+             if bold else ["arial.ttf", "DejaVuSans.ttf", "Helvetica.ttf", "Arial.ttf"])
+    for n in names:
+        try:
+            return ImageFont.truetype(n, size)
+        except OSError:
+            pass
+    try:
+        return ImageFont.load_default(size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def text_center(draw, xy, text, fnt, fill, shadow=True):
+    x, y = xy
+    if shadow:
+        draw.text((x + 2, y + 2), text, font=fnt, fill=(0, 0, 0), anchor="mm")
+    draw.text((x, y), text, font=fnt, fill=fill, anchor="mm")
+
+
+# ----------------------------------------------------------------- renderer
+class Renderer:
+    def __init__(self, W, H, year):
+        self.W, self.H, self.year = W, H, year
+        self.tl_h = int(H * 0.14)            # timeline strip height
+        self.Hp = H - self.tl_h              # photo area height
+        self.s = H / 1080                    # scale factor for sizes
+
+    # cached (blurred background, fitted foreground) for a photo
+    @lru_cache(maxsize=6)
+    def load(self, path):
+        im = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+        bg = ImageOps.fit(im, (self.W, self.Hp), Image.BILINEAR)
+        bg = bg.filter(ImageFilter.GaussianBlur(35 * self.s))
+        bg = Image.blend(bg, Image.new("RGB", bg.size, (0, 0, 0)), 0.45)
+        m = int(40 * self.s)
+        fg = ImageOps.contain(im, (self.W - 2 * m, self.Hp - 2 * m), Image.LANCZOS)
+        return bg, fg
+
+    def photo_frame(self, item, t):
+        bg, fg = self.load(str(item["path"]))
+        img = bg.copy()
+        z = 1.0 + 0.05 * t                                   # slow zoom-in
+        w, h = int(fg.width * z), int(fg.height * z)
+        scaled = fg.resize((w, h), Image.BILINEAR)
+        x, y = (self.W - w) // 2, (self.Hp - h) // 2
+        img.paste(scaled, (x, y))
+        d = ImageDraw.Draw(img)
+        label = f"{item['date'].day} {calendar.month_name[item['date'].month]} {item['date'].year}"
+        d.text((int(40 * self.s) + 2, self.Hp - int(40 * self.s) + 2), label,
+               font=font(int(34 * self.s), True), fill=(0, 0, 0), anchor="ld")
+        d.text((int(40 * self.s), self.Hp - int(40 * self.s)), label,
+               font=font(int(34 * self.s), True), fill=(255, 255, 255), anchor="ld")
+        return img
+
+    def card_frame(self, item, t):
+        bg, _ = self.load(str(item["bg"]))
+        img = Image.blend(bg, Image.new("RGB", bg.size, (0, 0, 0)), 0.35)
+        d = ImageDraw.Draw(img)
+        cx, cy = self.W // 2, self.Hp // 2
+        k = 1.0 + 0.04 * t
+        text_center(d, (cx, cy - int(30 * self.s)), item["title"],
+                    font(int(150 * self.s * k), True), (255, 255, 255))
+        text_center(d, (cx, cy + int(110 * self.s)), item["subtitle"],
+                    font(int(48 * self.s), False), ACCENT)
+        return img
+
+    def content(self, item, t):
+        return self.photo_frame(item, t) if item["kind"] == "photo" else self.card_frame(item, t)
+
+    def timeline(self, canvas, pos, has_photos):
+        d = ImageDraw.Draw(canvas)
+        W, H, s = self.W, self.H, self.s
+        y0 = self.Hp
+        d.rectangle([0, y0, W, H], fill=PANEL)
+        margin, gap = int(W * 0.05), int(8 * s)
+        seg_w = (W - 2 * margin - 11 * gap) / 12
+        bar_y, bar_h = y0 + int(self.tl_h * 0.28), int(self.tl_h * 0.16)
+        cur = min(int(pos), 11)
+        for m in range(12):
+            x0 = margin + m * (seg_w + gap)
+            r = bar_h // 2
+            d.rounded_rectangle([x0, bar_y, x0 + seg_w, bar_y + bar_h], radius=r, fill=BAR_BG)
+            frac = max(0.0, min(1.0, pos - m))
+            if frac > 0:
+                w = max(frac * seg_w, 1)
+                if w >= 2 * r:
+                    d.rounded_rectangle([x0, bar_y, x0 + w, bar_y + bar_h], radius=r, fill=ACCENT)
+                else:
+                    d.rectangle([x0, bar_y, x0 + w, bar_y + bar_h], fill=ACCENT)
+            is_cur = (m == cur)
+            col = (255, 255, 255) if is_cur else ((190, 190, 200) if has_photos[m] else (95, 95, 105))
+            d.text((x0 + seg_w / 2, bar_y + bar_h + int(22 * s)),
+                   calendar.month_abbr[m + 1].upper(),
+                   font=font(int((28 if is_cur else 24) * s), is_cur), fill=col, anchor="mm")
+        # moving marker
+        mi = min(int(pos), 11)
+        mx = margin + mi * (seg_w + gap) + (pos - mi) * seg_w
+        rr = int(bar_h * 0.9)
+        d.ellipse([mx - rr, bar_y + bar_h / 2 - rr, mx + rr, bar_y + bar_h / 2 + rr],
+                  fill=(255, 255, 255), outline=ACCENT, width=max(2, int(3 * s)))
+        return canvas
+
+    def frame(self, item, t, other=None, alpha=0.0, has_photos=None):
+        img = self.content(item, t)
+        if other is not None and alpha > 0:
+            img = Image.blend(img, self.content(other, 0.0), alpha)
+        canvas = Image.new("RGB", (self.W, self.H), PANEL)
+        canvas.paste(img, (0, 0))
+        pos = item["pos"] + item.get("span", 0.0) * t
+        return self.timeline(canvas, pos, has_photos)
+
+
+# ----------------------------------------------------------------- main
+def build_items(by_month, year, args, total):
+    items = []
+    first = next(m for m in range(1, 13) if by_month.get(m))
+    first_photo = by_month[first][0][1]
+    items.append(dict(kind="card", title=f"{year}", subtitle="Year in Review",
+                      bg=first_photo, dur=args.card_seconds + 0.7, pos=0.0, span=0.0))
+    for m in range(1, 13):
+        photos = by_month.get(m)
+        if not photos:
+            continue
+        n = len(photos)
+        items.append(dict(kind="card", title=calendar.month_name[m],
+                          subtitle=f"{n} photo{'s' if n != 1 else ''}",
+                          bg=photos[0][1], dur=args.card_seconds, pos=float(m - 1), span=0.0))
+        for i, (d, p) in enumerate(photos):
+            items.append(dict(kind="photo", path=p, date=d, dur=args.photo_seconds,
+                              pos=(m - 1) + i / n, span=1.0 / n))
+    last = by_month[max(by_month)][-1][1]
+    items.append(dict(kind="card", title=f"That's {year}!", subtitle=f"{total} moments",
+                      bg=last, dur=args.card_seconds + 1.0, pos=12.0, span=0.0))
+    return items
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Create a year-in-review video from dated photos.")
+    ap.add_argument("inputs", nargs="+", help="image files and/or folders")
+    ap.add_argument("-o", "--output", default="year_review.mp4")
+    ap.add_argument("--year", type=int, default=2026, help="only use photos from this year")
+    ap.add_argument("-r", "--recursive", action="store_true", help="search folders recursively")
+    ap.add_argument("--width", type=int, default=1920)
+    ap.add_argument("--height", type=int, default=1080)
+    ap.add_argument("--fps", type=int, default=30)
+    ap.add_argument("--photo-seconds", type=float, default=3.0)
+    ap.add_argument("--card-seconds", type=float, default=2.1, help="month title card length")
+    ap.add_argument("--fade-seconds", type=float, default=0.5, help="cross-fade length")
+    ap.add_argument("--max-per-month", type=int, default=0, help="0 = use all photos")
+    ap.add_argument("--music", help="optional audio file (mp3/m4a/wav)")
+    args = ap.parse_args()
+
+    # 1) collect + date the images
+    by_month, skipped = {}, []
+    for f in collect_images(args.inputs, args.recursive):
+        d = parse_date(f.name)
+        if d is None or d.year != args.year:
+            skipped.append(f.name)
+            continue
+        by_month.setdefault(d.month, []).append((d, f))
+    if not by_month:
+        sys.exit(f"No images with a {args.year} date in the file name were found.")
+    for m in by_month:
+        by_month[m].sort(key=lambda x: (x[0], x[1].name))
+        by_month[m] = pick_evenly(by_month[m], args.max_per_month)
+
+    total = sum(len(v) for v in by_month.values())
+    print(f"Using {total} photos ({len(skipped)} skipped: no/other-year date in name)")
+    for m in sorted(by_month):
+        print(f"  {calendar.month_name[m]:<10} {len(by_month[m])}")
+
+    # 2) timeline of items
+    items = build_items(by_month, args.year, args, total)
+    has_photos = [bool(by_month.get(m)) for m in range(1, 13)]
+    fps = args.fps
+    nfade = int(args.fade_seconds * fps)
+    total_frames = sum(int(it["dur"] * fps) for it in items)
+    duration = total_frames / fps
+    print(f"Video length ≈ {duration:.1f}s  ({total_frames} frames)")
+
+    # 3) start ffmpeg, pipe raw frames
+    W, H = args.width - args.width % 2, args.height - args.height % 2
+    cmd = [FFMPEG, "-y", "-loglevel", "error",
+           "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(fps), "-i", "-"]
+    if args.music:
+        cmd += ["-stream_loop", "-1", "-i", args.music]
+    cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", "-preset", "medium"]
+    if args.music:
+        cmd += ["-c:a", "aac", "-b:a", "192k", "-af", f"afade=t=out:st={max(duration - 2, 0):.2f}:d=2",
+                "-shortest"]
+    cmd += [args.output]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+
+    R = Renderer(W, H, args.year)
+    done = 0
+    try:
+        for i, it in enumerate(items):
+            n = int(it["dur"] * fps)
+            nxt = items[i + 1] if i + 1 < len(items) else None
+            for k in range(n):
+                t = k / max(n - 1, 1)
+                other, alpha = None, 0.0
+                if nxt is not None and k >= n - nfade and nfade > 0:
+                    other, alpha = nxt, (k - (n - nfade) + 1) / (nfade + 1)
+                frame = R.frame(it, t, other, alpha, has_photos)
+                proc.stdin.write(np.asarray(frame, dtype=np.uint8).tobytes())
+                done += 1
+            print(f"\rRendering {done / total_frames:5.1%}", end="", flush=True)
+    except BrokenPipeError:
+        print("\nffmpeg closed unexpectedly - check the error above.")
+    finally:
+        proc.stdin.close()
+        proc.wait()
+    print(f"\nDone -> {args.output}")
+
+
+if __name__ == "__main__":
+    main()
+
