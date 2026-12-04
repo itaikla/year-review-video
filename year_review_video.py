@@ -49,6 +49,22 @@ BAR_BG = (58, 58, 70)
 PANEL = (18, 18, 22)
 
 
+MONTH_THEMES = {
+    1: ("❄️", "Winter"),
+    2: ("❤️", "Love"),
+    3: ("🌱", "Spring"),
+    4: ("🌷", "Bloom"),
+    5: ("🌸", "Flowers"),
+    6: ("☀️", "Summer"),
+    7: ("🏖️", "Beach"),
+    8: ("🌊", "Sunshine"),
+    9: ("🍂", "Autumn"),
+    10: ("🎃", "Halloween"),
+    11: ("🦃", "Gratitude"),
+    12: ("🎄", "Celebration"),
+}
+
+
 # ----------------------------------------------------------------- helpers
 def parse_date(name: str):
     for m in DATE_RE.finditer(name):
@@ -141,10 +157,15 @@ class Renderer:
         d = ImageDraw.Draw(img)
         cx, cy = self.W // 2, self.Hp // 2
         k = 1.0 + 0.04 * t
-        text_center(d, (cx, cy - int(30 * self.s)), item["title"],
+        text_center(d, (cx, cy - int(105 * self.s)), item["title"],
                     font(int(150 * self.s * k), True), (255, 255, 255))
-        text_center(d, (cx, cy + int(110 * self.s)), item["subtitle"],
-                    font(int(48 * self.s), False), ACCENT)
+
+        if item.get("emoji"):
+            text_center(d, (cx, cy + int(40 * self.s)), item["emoji"],
+                        font(int(120 * self.s), True), (255, 255, 255), shadow=True)
+        if item.get("subtitle"):
+            text_center(d, (cx, cy + int(130 * self.s)), item["subtitle"],
+                        font(int(48 * self.s), False), ACCENT)
         return img
 
     def content(self, item, t):
@@ -205,8 +226,9 @@ def build_items(by_month, year, args, total):
         if not photos:
             continue
         n = len(photos)
+        emoji, theme = MONTH_THEMES[m]
         items.append(dict(kind="card", title=calendar.month_name[m],
-                          subtitle=f"{n} photo{'s' if n != 1 else ''}",
+                          subtitle=theme, emoji=emoji,
                           bg=photos[0][1], dur=args.card_seconds, pos=float(m - 1), span=0.0))
         for i, (d, p) in enumerate(photos):
             items.append(dict(kind="photo", path=p, date=d, dur=args.photo_seconds,
