@@ -348,6 +348,81 @@ def next_available_output(output):
         index += 1
 
 
+def detect_leading_silence(path, noise_db=-40.0, minimum_seconds=0.5):
+    """Return seconds of leading silence, or 0 when the track starts with sound."""
+    result = subprocess.run(
+        [FFMPEG, "-hide_banner", "-nostats", "-i", str(path),
+         "-af", f"silencedetect=noise={noise_db}dB:d={minimum_seconds:.2f}",
+         "-f", "null", "-"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+    silence_start = None
+    for line in result.stderr.splitlines():
+        start_match = re.search(r"silence_start:\s*(-?[0-9]+(?:\.[0-9]+)?)", line)
+        end_match = re.search(r"silence_end:\s*([0-9]+(?:\.[0-9]+)?)", line)
+        if start_match:
+            silence_start = float(start_match.group(1))
+        elif end_match and silence_start is not None:
+            silence_end = float(end_match.group(1))
+            if silence_start <= 0.05:
+                return silence_end
+            silence_start = None
+    return 0.0
+
+
+def detect_trailing_silence(path, noise_db=-40.0, minimum_seconds=0.5):
+    """Return seconds of silence at the end of a track, or 0 when no tail is silent."""
+    result = subprocess.run(
+        [FFMPEG, "-hide_banner", "-nostats", "-i", str(path),
+         "-af", f"silencedetect=noise={noise_db}dB:d={minimum_seconds:.2f}",
+         "-f", "null", "-"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+    duration = None
+    duration_match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", result.stderr)
+    if duration_match:
+        duration = int(duration_match.group(1)) * 3600 + int(duration_match.group(2)) * 60 + float(duration_match.group(3))
+
+    segments = []
+    silence_start = None
+    for line in result.stderr.splitlines():
+        start_match = re.search(r"silence_start:\s*(-?[0-9]+(?:\.[0-9]+)?)", line)
+        end_match = re.search(r"silence_end:\s*([0-9]+(?:\.[0-9]+)?)", line)
+        if start_match:
+            silence_start = float(start_match.group(1))
+        elif end_match and silence_start is not None:
+            silence_end = float(end_match.group(1))
+            segments.append((silence_start, silence_end))
+            silence_start = None
+
+    if not segments:
+        return 0.0
+
+    start, end = segments[-1]
+    if duration is not None and end < duration - 1.0:
+        return 0.0
+    return max(0.0, end - start)
+
+
+def get_audio_duration(path):
+    result = subprocess.run(
+        [FFMPEG, "-hide_banner", "-i", str(path)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", result.stderr)
+    if not match:
+        return 0.0
+    return int(match.group(1)) * 3600 + int(match.group(2)) * 60 + float(match.group(3))
+
+
 def main():
     ap = argparse.ArgumentParser(description="Create a year-in-review video from dated photos.")
     ap.add_argument("inputs", nargs="+", help="image files and/or folders")
@@ -362,6 +437,13 @@ def main():
     ap.add_argument("--fade-seconds", type=float, default=0.5, help="cross-fade length")
     ap.add_argument("--max-per-month", type=int, default=0, help="0 = use all photos")
     ap.add_argument("--music", nargs="+", help="one or more songs, or a songs folder")
+    ap.add_argument("--no-trim-leading-silence", action="store_false", dest="trim_leading_silence",
+                    help="keep the beginning of each song unchanged")
+    ap.set_defaults(trim_leading_silence=True)
+    ap.add_argument("--silence-threshold", type=float, default=-40.0,
+                    help="audio level in dB that counts as silence (default: -40)")
+    ap.add_argument("--silence-minimum", type=float, default=0.5,
+                    help="minimum initial silence duration in seconds (default: 0.5)")
     ap.add_argument("--theme", choices=VIDEO_THEMES.keys(), default="sunset", help="visual theme for the video")
     args = ap.parse_args()
 
@@ -370,6 +452,28 @@ def main():
             args.music = expand_music_paths(args.music)
         except ValueError as exc:
             ap.error(str(exc))
+
+    leading_silence = {}
+    trailing_silence = {}
+    if args.music and args.trim_leading_silence:
+        for music_path in args.music:
+            trim = detect_leading_silence(
+                music_path,
+                noise_db=args.silence_threshold,
+                minimum_seconds=args.silence_minimum,
+            )
+            leading_silence[music_path] = trim
+            if trim > 0:
+                print(f"  Trimmed leading silence: {Path(music_path).name} ({trim:.2f}s)")
+
+            trailing = detect_trailing_silence(
+                music_path,
+                noise_db=args.silence_threshold,
+                minimum_seconds=args.silence_minimum,
+            )
+            trailing_silence[music_path] = trailing
+            if trailing > 0:
+                print(f"  Trimmed trailing silence: {Path(music_path).name} ({trailing:.2f}s)")
 
     if args.output is None:
         output_dir = Path(__file__).resolve().parent / "outputs"
@@ -418,7 +522,7 @@ def main():
            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(fps), "-i", "-"]
     if args.music:
         if len(args.music) == 1:
-            cmd += ["-stream_loop", "-1", "-i", args.music[0]]
+            cmd += ["-i", args.music[0]]
         else:
             for music_path in args.music:
                 cmd += ["-i", music_path]
@@ -426,14 +530,34 @@ def main():
     if args.music:
         fade_start = max(duration - 2, 0)
         if len(args.music) == 1:
-            cmd += ["-c:a", "aac", "-b:a", "192k",
-                    "-af", f"afade=t=out:st={fade_start:.2f}:d=2",
+            music_path = args.music[0]
+            lead = leading_silence.get(music_path, 0.0)
+            tail = trailing_silence.get(music_path, 0.0)
+            track_duration = get_audio_duration(music_path)
+            content_end = max(lead + 0.1, track_duration - tail)
+            filter_parts = (
+                f"[1:a:0]atrim=start={lead:.3f}:end={content_end:.3f},"
+                "asetpts=PTS-STARTPTS,aresample=48000,"
+                "aformat=sample_rates=48000:channel_layouts=stereo,"
+                "aloop=loop=-1:size=2147483647,"
+                f"apad=whole_dur={duration:.2f},atrim=duration={duration:.2f},"
+                f"afade=t=out:st={fade_start:.2f}:d=2[out]"
+            )
+            cmd += ["-filter_complex", filter_parts,
+                    "-map", "0:v:0", "-map", "[out]",
+                    "-c:a", "aac", "-b:a", "192k",
                     "-t", f"{duration:.2f}"]
         else:
             filter_parts = []
             for i in range(1, len(args.music) + 1):
+                music_path = args.music[i - 1]
+                lead = leading_silence.get(music_path, 0.0)
+                tail = trailing_silence.get(music_path, 0.0)
+                track_duration = get_audio_duration(music_path)
+                content_end = max(lead + 0.1, track_duration - tail)
                 filter_parts.append(
-                    f"[{i}:a:0]aresample=48000,"
+                    f"[{i}:a:0]atrim=start={lead:.3f}:end={content_end:.3f},"
+                    "asetpts=PTS-STARTPTS,aresample=48000,"
                     f"aformat=sample_rates=48000:channel_layouts=stereo[a{i}]"
                 )
             concat_inputs = "".join(f"[a{i}]" for i in range(1, len(args.music) + 1))
