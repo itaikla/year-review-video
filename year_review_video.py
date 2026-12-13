@@ -41,13 +41,18 @@ except ImportError:
     pass
 
 IMG_EXT = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".heic", ".heif"}
+AUDIO_EXT = {".mp3", ".m4a", ".wav", ".aac", ".flac", ".ogg"}
 # YYYYMMDD with optional separators (- _ .) between parts; month/day validated by regex
 DATE_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])")
 
-ACCENT = (255, 138, 76)
-BAR_BG = (58, 58, 70)
-PANEL = (18, 18, 22)
-
+VIDEO_THEMES = {
+    "sunset": {"accent": (255, 138, 76), "bar": (58, 58, 70), "panel": (18, 18, 22), "toolbar": "segmented"},
+    "ocean": {"accent": (72, 190, 220), "bar": (38, 78, 105), "panel": (14, 35, 52), "toolbar": "pill"},
+    "forest": {"accent": (116, 190, 112), "bar": (48, 78, 57), "panel": (17, 38, 27), "toolbar": "minimal"},
+    "berry": {"accent": (232, 112, 170), "bar": (83, 52, 77), "panel": (38, 20, 38), "toolbar": "dots"},
+    "midnight": {"accent": (130, 155, 255), "bar": (45, 52, 82), "panel": (12, 16, 38), "toolbar": "progress"},
+    "noir": {"accent": (235, 235, 235), "bar": (75, 75, 75), "panel": (20, 20, 20), "toolbar": "segmented"},
+}
 
 MONTH_THEMES = {
     1: ("snow", "Winter"),
@@ -73,6 +78,25 @@ def parse_date(name: str):
         except ValueError:
             continue
     return None
+
+
+def expand_music_paths(music_args):
+    """Expand song folders into sorted audio files; keep explicit files in order."""
+    paths = []
+    for value in music_args:
+        p = Path(value)
+        if p.is_dir():
+            paths.extend(sorted((f for f in p.iterdir()
+                                 if f.is_file() and f.suffix.lower() in AUDIO_EXT),
+                                key=lambda f: f.name.lower()))
+        elif p.is_file():
+            paths.append(p)
+        else:
+            raise ValueError(f"Music file or folder not found: {value}")
+
+    if not paths:
+        raise ValueError("No supported audio files found")
+    return [str(p) for p in paths]
 
 
 def collect_images(inputs, recursive):
@@ -118,8 +142,13 @@ def text_center(draw, xy, text, fnt, fill, shadow=True):
 
 # ----------------------------------------------------------------- renderer
 class Renderer:
-    def __init__(self, W, H, year):
+    def __init__(self, W, H, year, theme_name="sunset"):
+        theme = VIDEO_THEMES.get(theme_name, VIDEO_THEMES["sunset"])
         self.W, self.H, self.year = W, H, year
+        self.accent = theme["accent"]
+        self.bar_bg = theme["bar"]
+        self.panel = theme["panel"]
+        self.toolbar = theme["toolbar"]
         self.tl_h = int(H * 0.14)            # timeline strip height
         self.Hp = H - self.tl_h              # photo area height
         self.s = H / 1080                    # scale factor for sizes
@@ -165,7 +194,7 @@ class Renderer:
             self.draw_month_picture(d, cx, cy_picture, item["emoji"])
         if item.get("subtitle"):
             text_center(d, (cx, cy + int(130 * self.s)), item["subtitle"],
-                        font(int(48 * self.s), False), ACCENT)
+                        font(int(48 * self.s), False), self.accent)
         return img
 
     def content(self, item, t):
@@ -175,47 +204,64 @@ class Renderer:
         d = ImageDraw.Draw(canvas)
         W, H, s = self.W, self.H, self.s
         y0 = self.Hp
-        d.rectangle([0, y0, W, H], fill=PANEL)
+        d.rectangle([0, y0, W, H], fill=self.panel)
         margin, gap = int(W * 0.05), int(8 * s)
         seg_w = (W - 2 * margin - 11 * gap) / 12
         bar_y, bar_h = y0 + int(self.tl_h * 0.28), int(self.tl_h * 0.16)
         cur = min(int(pos), 11)
+
         for m in range(12):
             x0 = margin + m * (seg_w + gap)
             r = bar_h // 2
-            d.rounded_rectangle([x0, bar_y, x0 + seg_w, bar_y + bar_h], radius=r, fill=BAR_BG)
             frac = max(0.0, min(1.0, pos - m))
-            if frac > 0:
-                w = max(frac * seg_w, 1)
-                if w >= 2 * r:
-                    d.rounded_rectangle([x0, bar_y, x0 + w, bar_y + bar_h], radius=r, fill=ACCENT)
-                else:
-                    d.rectangle([x0, bar_y, x0 + w, bar_y + bar_h], fill=ACCENT)
-            is_cur = (m == cur)
+            is_cur = m == cur
+
+            if self.toolbar == "minimal":
+                d.line((x0, bar_y + bar_h // 2, x0 + seg_w, bar_y + bar_h // 2),
+                       fill=self.bar_bg, width=max(3, int(6 * s)))
+                if frac > 0:
+                    d.line((x0, bar_y + bar_h // 2, x0 + frac * seg_w, bar_y + bar_h // 2),
+                           fill=self.accent, width=max(4, int(8 * s)))
+            elif self.toolbar == "dots":
+                d.ellipse((x0 + seg_w / 2 - r, bar_y + bar_h / 2 - r,
+                           x0 + seg_w / 2 + r, bar_y + bar_h / 2 + r),
+                          fill=self.accent if frac > 0 or is_cur else self.bar_bg)
+            elif self.toolbar == "progress":
+                d.rectangle((x0, bar_y, x0 + seg_w, bar_y + bar_h), fill=self.bar_bg)
+                if frac > 0:
+                    d.rectangle((x0, bar_y, x0 + frac * seg_w, bar_y + bar_h), fill=self.accent)
+            else:
+                radius = r if self.toolbar == "pill" else int(3 * s)
+                d.rounded_rectangle((x0, bar_y, x0 + seg_w, bar_y + bar_h), radius=radius,
+                                    fill=self.bar_bg)
+                if frac > 0:
+                    d.rounded_rectangle((x0, bar_y, x0 + max(frac * seg_w, 1), bar_y + bar_h),
+                                        radius=radius, fill=self.accent)
+
             col = (255, 255, 255) if is_cur else ((190, 190, 200) if has_photos[m] else (95, 95, 105))
             d.text((x0 + seg_w / 2, bar_y + bar_h + int(22 * s)),
                    calendar.month_abbr[m + 1].upper(),
                    font=font(int((28 if is_cur else 24) * s), is_cur), fill=col, anchor="mm")
-        # moving marker
+
         mi = min(int(pos), 11)
         mx = margin + mi * (seg_w + gap) + (pos - mi) * seg_w
         rr = int(bar_h * 0.9)
-        d.ellipse([mx - rr, bar_y + bar_h / 2 - rr, mx + rr, bar_y + bar_h / 2 + rr],
-                  fill=(255, 255, 255), outline=ACCENT, width=max(2, int(3 * s)))
+        d.ellipse((mx - rr, bar_y + bar_h / 2 - rr, mx + rr, bar_y + bar_h / 2 + rr),
+                  fill=(255, 255, 255), outline=self.accent, width=max(2, int(3 * s)))
         return canvas
 
     def frame(self, item, t, other=None, alpha=0.0, has_photos=None):
         img = self.content(item, t)
         if other is not None and alpha > 0:
             img = Image.blend(img, self.content(other, 0.0), alpha)
-        canvas = Image.new("RGB", (self.W, self.H), PANEL)
+        canvas = Image.new("RGB", (self.W, self.H), self.panel)
         canvas.paste(img, (0, 0))
         pos = item["pos"] + item.get("span", 0.0) * t
         return self.timeline(canvas, pos, has_photos)
 
     def draw_month_picture(self, d, cx, cy, theme):
         s = self.s
-        c = (255, 138, 76)
+        c = self.accent
         r = int(72 * s)
 
         if theme == "snow":
@@ -282,7 +328,7 @@ def build_items(by_month, year, args, total):
             items.append(dict(kind="photo", path=p, date=d, dur=args.photo_seconds,
                               pos=(m - 1) + i / n, span=1.0 / n))
     last = by_month[max(by_month)][-1][1]
-    items.append(dict(kind="card", title=f"That's {year}!", subtitle=f"{total} moments",
+    items.append(dict(kind="card", title=f"That's {year}!", subtitle="Thanks for watching",
                       bg=last, dur=args.card_seconds + 1.0, pos=12.0, span=0.0))
     return items
 
@@ -300,8 +346,15 @@ def main():
     ap.add_argument("--card-seconds", type=float, default=2.1, help="month title card length")
     ap.add_argument("--fade-seconds", type=float, default=0.5, help="cross-fade length")
     ap.add_argument("--max-per-month", type=int, default=0, help="0 = use all photos")
-    ap.add_argument("--music", help="optional audio file (mp3/m4a/wav)")
+    ap.add_argument("--music", nargs="+", help="one or more songs, or a songs folder")
+    ap.add_argument("--theme", choices=VIDEO_THEMES.keys(), default="sunset", help="visual theme for the video")
     args = ap.parse_args()
+
+    if args.music:
+        try:
+            args.music = expand_music_paths(args.music)
+        except ValueError as exc:
+            ap.error(str(exc))
 
     if args.output is None:
         output_dir = Path(__file__).resolve().parent / "outputs"
@@ -309,6 +362,10 @@ def main():
         args.output = str(output_dir / "year_review.mp4")
     else:
         args.output = str(args.output)
+
+    # apply selected theme
+    theme = VIDEO_THEMES[args.theme]
+    _ = theme
 
     # 1) collect + date the images
     by_month, skipped = {}, []
@@ -343,15 +400,34 @@ def main():
     cmd = [FFMPEG, "-y", "-loglevel", "error",
            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(fps), "-i", "-"]
     if args.music:
-        cmd += ["-stream_loop", "-1", "-i", args.music]
+        if len(args.music) == 1:
+            cmd += ["-stream_loop", "-1", "-i", args.music[0]]
+        else:
+            for music_path in args.music:
+                cmd += ["-i", music_path]
     cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", "-preset", "medium"]
     if args.music:
-        cmd += ["-c:a", "aac", "-b:a", "192k", "-af", f"afade=t=out:st={max(duration - 2, 0):.2f}:d=2",
-                "-shortest"]
-    cmd += [args.output]
+        fade_start = max(duration - 2, 0)
+        if len(args.music) == 1:
+            cmd += ["-c:a", "aac", "-b:a", "192k",
+                    "-af", f"afade=t=out:st={fade_start:.2f}:d=2",
+                    "-t", f"{duration:.2f}"]
+        else:
+            filter_parts = []
+            for i in range(1, len(args.music) + 1):
+                filter_parts.append(f"[{i}:a:0]aresample=48000[a{i}]")
+            concat_inputs = "".join(f"[a{i}]" for i in range(1, len(args.music) + 1))
+            filter_parts.append(
+                f"{concat_inputs}concat=n={len(args.music)}:v=0:a=1[a];"
+                f"[a]aloop=loop=-1:size=2000000000,afade=t=out:st={fade_start:.2f}:d=2[out]"
+            )
+            cmd += ["-filter_complex", ";".join(filter_parts),
+                    "-map", "0:v:0", "-map", "[out]",
+                    "-c:a", "aac", "-b:a", "192k",
+                    "-t", f"{duration:.2f}"]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
 
-    R = Renderer(W, H, args.year)
+    R = Renderer(W, H, args.year, args.theme)
     done = 0
     try:
         for i, it in enumerate(items):
