@@ -415,16 +415,22 @@ def main():
         else:
             filter_parts = []
             for i in range(1, len(args.music) + 1):
-                filter_parts.append(f"[{i}:a:0]aresample=48000[a{i}]")
+                filter_parts.append(
+                    f"[{i}:a:0]aresample=48000,"
+                    f"aformat=sample_rates=48000:channel_layouts=stereo[a{i}]"
+                )
             concat_inputs = "".join(f"[a{i}]" for i in range(1, len(args.music) + 1))
             filter_parts.append(
                 f"{concat_inputs}concat=n={len(args.music)}:v=0:a=1[a];"
-                f"[a]aloop=loop=-1:size=2000000000,afade=t=out:st={fade_start:.2f}:d=2[out]"
+                f"[a]apad=whole_dur={duration:.2f},"
+                f"atrim=duration={duration:.2f},"
+                f"afade=t=out:st={fade_start:.2f}:d=2[out]"
             )
             cmd += ["-filter_complex", ";".join(filter_parts),
                     "-map", "0:v:0", "-map", "[out]",
                     "-c:a", "aac", "-b:a", "192k",
                     "-t", f"{duration:.2f}"]
+    cmd += [args.output]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
 
     R = Renderer(W, H, args.year, args.theme)
