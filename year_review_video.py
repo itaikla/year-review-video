@@ -81,14 +81,13 @@ def parse_date(name: str):
 
 
 def expand_music_paths(music_args):
-    """Expand song folders into sorted audio files; keep explicit files in order."""
+    """Expand song folders and sort all resolved audio files alphabetically."""
     paths = []
     for value in music_args:
         p = Path(value)
         if p.is_dir():
-            paths.extend(sorted((f for f in p.iterdir()
-                                 if f.is_file() and f.suffix.lower() in AUDIO_EXT),
-                                key=lambda f: f.name.lower()))
+            paths.extend(f for f in p.iterdir()
+                         if f.is_file() and f.suffix.lower() in AUDIO_EXT)
         elif p.is_file():
             paths.append(p)
         else:
@@ -96,7 +95,9 @@ def expand_music_paths(music_args):
 
     if not paths:
         raise ValueError("No supported audio files found")
-    return [str(p) for p in paths]
+
+    unique_paths = sorted(set(paths), key=lambda f: f.name.lower())
+    return [str(p) for p in unique_paths]
 
 
 def collect_images(inputs, recursive):
@@ -333,6 +334,20 @@ def build_items(by_month, year, args, total):
     return items
 
 
+def next_available_output(output):
+    """Return output unchanged if free, otherwise append -2, -3, ... before its suffix."""
+    path = Path(output)
+    if not path.exists():
+        return str(path)
+
+    index = 2
+    while True:
+        candidate = path.with_name(f"{path.stem}-{index}{path.suffix}")
+        if not candidate.exists():
+            return str(candidate)
+        index += 1
+
+
 def main():
     ap = argparse.ArgumentParser(description="Create a year-in-review video from dated photos.")
     ap.add_argument("inputs", nargs="+", help="image files and/or folders")
@@ -362,6 +377,8 @@ def main():
         args.output = str(output_dir / "year_review.mp4")
     else:
         args.output = str(args.output)
+
+    args.output = next_available_output(args.output)
 
     # apply selected theme
     theme = VIDEO_THEMES[args.theme]
